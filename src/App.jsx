@@ -3,10 +3,11 @@ import {
   Activity, AlertTriangle, ArrowUpRight, Bookmark, BookOpen,
   Check, CheckCircle2, ChevronRight, Clock3, FileText, Files,
   FileUp, Filter, FolderOpen, GitCompareArrows, Home, Loader2,
-  Menu, MessageSquareText, MoreHorizontal, Plus, Search,
-  Send, ShieldCheck, Sparkles, Trash2, X
+  Menu, MessageSquareText, Plus, Search,
+  Send, ShieldCheck, Sparkles, Trash2, X, LogOut
 } from "lucide-react";
 import { api } from "./services/api";
+import { isSupabaseConfigured, supabase } from "./services/supabase";
 import "./App.css";
 
 const CATEGORY_OPTIONS = [
@@ -70,6 +71,182 @@ function normalizeDoc(doc) {
 }
 
 function App() {
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
+  const [authError, setAuthError] = useState("");
+  const localDevelopment = import.meta.env.DEV && !isSupabaseConfigured;
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+    let active = true;
+
+    supabase.auth.getSession().then(async ({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        setAuthError(error.message);
+        setAuthLoading(false);
+        return;
+      }
+      if (!data.session) {
+        setAuthLoading(false);
+        return;
+      }
+      setSession(data.session);
+      try {
+        await api.getCurrentUser();
+      } catch (authError) {
+        await supabase.auth.signOut();
+        if (active) {
+          setSession(null);
+          setAuthError(authError.message);
+        }
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }).catch((error) => {
+      if (active) {
+        setAuthError(error.message);
+        setAuthLoading(false);
+      }
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (active) setSession(nextSession);
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleSignIn = async (email, password) => {
+    if (!supabase) return;
+    setAuthError("");
+    setAuthLoading(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        setAuthError(error.message);
+        return;
+      }
+      await api.getCurrentUser();
+      setSession(data.session);
+    } catch (error) {
+      let message = error.message;
+      try {
+        const { error: signOutError } = await supabase.auth.signOut();
+        if (signOutError) {
+          message = `${message} Sign-out also failed: ${signOutError.message}`;
+        }
+      } catch (signOutError) {
+        message = `${message} Sign-out also failed: ${signOutError.message}`;
+      }
+      setSession(null);
+      setAuthError(message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      setAuthError(error.message);
+      return;
+    }
+    setSession(null);
+  };
+
+  if (localDevelopment) return <Workspace />;
+  if (!isSupabaseConfigured) {
+    return <AuthPage configurationMissing />;
+  }
+  if (authLoading) {
+    return <AuthPage loading />;
+  }
+  if (!session) {
+    return <AuthPage error={authError} onSignIn={handleSignIn} />;
+  }
+  return (
+    <Workspace
+      userEmail={session.user.email || ""}
+      onSignOut={handleSignOut}
+    />
+  );
+}
+
+function AuthPage({ configurationMissing = false, loading = false, error = "", onSignIn }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!onSignIn) return;
+    setSubmitting(true);
+    await onSignIn(email.trim(), password);
+    setSubmitting(false);
+  };
+
+  return (
+    <main className="auth-page">
+      <section className="auth-panel">
+        <div className="brand auth-brand">
+          <div className="brand-icon"><BookOpen size={21} /></div>
+          <div>
+            <h2>DocuMind<span> AI</span></h2>
+            <p>YOUR KNOWLEDGE SPACE</p>
+          </div>
+        </div>
+        {configurationMissing ? (
+          <>
+            <h1>Authentication setup required</h1>
+            <p className="auth-description">
+              Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the Vercel
+              environment before opening this private workspace.
+            </p>
+          </>
+        ) : loading ? (
+          <div className="auth-loading"><Loader2 size={22} /> Checking your session…</div>
+        ) : (
+          <>
+            <h1>Sign in to your workspace</h1>
+            <p className="auth-description">
+              This private workspace is limited to its authorized account.
+            </p>
+            <form className="auth-form" onSubmit={submit}>
+              <label htmlFor="auth-email">Email</label>
+              <input
+                autoComplete="email"
+                id="auth-email"
+                onChange={(event) => setEmail(event.target.value)}
+                required
+                type="email"
+                value={email}
+              />
+              <label htmlFor="auth-password">Password</label>
+              <input
+                autoComplete="current-password"
+                id="auth-password"
+                onChange={(event) => setPassword(event.target.value)}
+                required
+                type="password"
+                value={password}
+              />
+              {error && <p className="auth-error" role="alert">{error}</p>}
+              <button className="auth-submit" disabled={submitting} type="submit">
+                {submitting ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function Workspace({ userEmail = "", onSignOut }) {
   const [activePage, setActivePage] = useState("Overview");
   const [documents, setDocuments] = useState([]);
   const [activities, setActivities] = useState([]);
@@ -82,6 +259,7 @@ function App() {
   const [systemStatus, setSystemStatus] = useState({
     backendOnline: false,
     aiConfigured: false,
+    aiProvider: "",
     aiMessage: "",
     chatModel: "",
     vectorBackend: "",
@@ -126,6 +304,7 @@ function App() {
     setSystemStatus({
       backendOnline: true,
       aiConfigured: Boolean(health.ai_configured),
+      aiProvider: health.ai_provider || "",
       aiMessage: health.ai_message || "",
       chatModel: health.chat_model || "",
       vectorBackend: health.vector_backend || "",
@@ -155,9 +334,7 @@ function App() {
       applyWorkspaceData(data);
     } catch (err) {
       setSystemStatus((prev) => ({ ...prev, backendOnline: false }));
-      setErrorBanner(
-        `Unable to reach the DocuMind backend (${err.message}). Start FastAPI on http://127.0.0.1:8000.`
-      );
+      setErrorBanner(`Unable to reach the DocuMind API (${err.message}).`);
     }
   }, [applyWorkspaceData, loadWorkspaceData]);
 
@@ -170,9 +347,7 @@ function App() {
       .catch((err) => {
         if (active) {
           setSystemStatus((prev) => ({ ...prev, backendOnline: false }));
-          setErrorBanner(
-            `Unable to reach the DocuMind backend (${err.message}). Start FastAPI on http://127.0.0.1:8000.`
-          );
+          setErrorBanner(`Unable to reach the DocuMind API (${err.message}).`);
         }
       });
     return () => {
@@ -377,8 +552,8 @@ function App() {
   const statusText = !systemStatus.backendOnline
     ? "Backend offline"
     : systemStatus.aiConfigured
-      ? `Local AI ready · ${systemStatus.chatModel || "Ollama"}`
-      : "Start Ollama to enable local AI";
+      ? `${systemStatus.aiProvider || "AI"} ready · ${systemStatus.chatModel || "model"}`
+      : "AI service unavailable";
 
   const statusTone = !systemStatus.backendOnline
     ? "offline"
@@ -442,10 +617,20 @@ function App() {
           <div className="profile">
             <div className="avatar">KH</div>
             <div className="profile-info">
-              <strong>My Workspace</strong>
+              <strong>{userEmail || "My Workspace"}</strong>
               <span>{systemStatus.vectorBackend || "Local RAG store"}</span>
             </div>
-            <MoreHorizontal size={19} />
+            {onSignOut && (
+              <button
+                aria-label="Sign out"
+                className="sign-out-button"
+                onClick={onSignOut}
+                title="Sign out"
+                type="button"
+              >
+                <LogOut size={18} />
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -484,7 +669,7 @@ function App() {
           {systemStatus.backendOnline && !systemStatus.aiConfigured && (
             <div className="alert-banner warning">
               <AlertTriangle size={17} />
-              <span>{systemStatus.aiMessage || "Start Ollama and install the configured local models to enable document indexing and RAG queries."}</span>
+              <span>{systemStatus.aiMessage || "Configure the AI service to enable document indexing and RAG queries."}</span>
             </div>
           )}
 

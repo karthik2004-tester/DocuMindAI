@@ -1,3 +1,5 @@
+import { getAccessToken } from "./supabase";
+
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim();
 const isLocalPreview =
   typeof window !== "undefined" &&
@@ -9,7 +11,10 @@ const API_BASE =
   (isLocalPreview ? "http://127.0.0.1:8000" : "");
 
 async function request(path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, options);
+  const headers = new Headers(options.headers);
+  const accessToken = await getAccessToken();
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const type = response.headers.get("content-type") || "";
   const data = type.includes("application/json")
     ? await response.json()
@@ -25,6 +30,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  getCurrentUser: () => request("/api/auth/me"),
   getHealth: () => request("/health"),
   getOverview: () => request("/api/overview"),
   getDocuments: () => request("/api/documents"),

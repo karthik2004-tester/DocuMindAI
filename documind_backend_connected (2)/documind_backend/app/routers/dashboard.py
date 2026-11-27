@@ -1,11 +1,15 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
+from app.auth import require_authenticated_user
 from app.database import get_db
 from app.models import Document, SavedInsight, Activity
 from app.services.ai_service import get_ai_status
 
-router = APIRouter(tags=["Overview and Activity"])
+router = APIRouter(
+    tags=["Overview and Activity"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 
 
 @router.get("/api/overview")

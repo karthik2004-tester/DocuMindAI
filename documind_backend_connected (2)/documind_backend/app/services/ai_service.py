@@ -3,8 +3,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import numpy as np
 from app.config import (
+    AI_PROVIDER,
+    AI_TIMEOUT_SECONDS,
     EMBEDDING_DIMENSIONS,
     IS_POSTGRES,
+    OPENAI_API_KEY,
+    OPENAI_BASE_URL,
+    OPENAI_CHAT_MODEL,
+    OPENAI_EMBEDDING_MODEL,
     OLLAMA_BASE_URL,
     OLLAMA_CHAT_MODEL,
     OLLAMA_EMBEDDING_MODEL,
@@ -94,7 +100,60 @@ def _ollama_request(path: str, payload: dict | None = None, timeout: int | None 
     return data
 
 
+def _openai_request(path: str, payload: dict) -> dict:
+    if not OPENAI_API_KEY:
+        raise LocalAIError("Set OPENAI_API_KEY to enable the hosted AI provider.")
+    request = Request(
+        f"{OPENAI_BASE_URL}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {OPENAI_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=AI_TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        raise LocalAIError("The hosted AI provider returned invalid JSON.") from exc
+    except HTTPError as exc:
+        raw_detail = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed_detail = json.loads(raw_detail)
+            error = parsed_detail.get("error", parsed_detail) if isinstance(parsed_detail, dict) else raw_detail
+            detail = error.get("message", error) if isinstance(error, dict) else error
+        except json.JSONDecodeError:
+            detail = raw_detail
+        raise LocalAIError(
+            f"The hosted AI provider returned HTTP {exc.code}: {detail or 'unknown error'}"
+        ) from exc
+    except URLError as exc:
+        raise LocalAIError("Cannot reach the configured hosted AI provider.") from exc
+    except TimeoutError as exc:
+        raise LocalAIError("The hosted AI provider took too long to respond.") from exc
+
+    if not isinstance(data, dict):
+        raise LocalAIError("The hosted AI provider returned an unexpected response.")
+    return data
+
+
 def get_ai_status() -> dict:
+    if AI_PROVIDER == "openai_compatible":
+        ai_message = ""
+        if not OPENAI_API_KEY:
+            ai_message = "Set OPENAI_API_KEY to enable the hosted AI provider."
+        elif not OPENAI_CHAT_MODEL or not OPENAI_EMBEDDING_MODEL:
+            ai_message = "Set both hosted chat and embedding model names."
+        return {
+            "ai_configured": not ai_message,
+            "ai_provider": "OpenAI-compatible API",
+            "ai_message": ai_message,
+            "chat_model": OPENAI_CHAT_MODEL,
+            "embedding_model": OPENAI_EMBEDDING_MODEL,
+            "vector_backend": "postgresql+pgvector" if IS_POSTGRES else "sqlite+cosine",
+        }
+
     ai_message = ""
     try:
         response = _ollama_request("/api/tags", timeout=2)
@@ -133,13 +192,33 @@ def create_embeddings(texts: list[str], batch_size: int = 100) -> list[list[floa
     vectors: list[list[float]] = []
     for i in range(0, len(texts), batch_size):
         batch = texts[i : i + batch_size]
-        response = _ollama_request(
-            "/api/embed",
-            {"model": OLLAMA_EMBEDDING_MODEL, "input": batch},
-        )
-        embeddings = response.get("embeddings")
+        if AI_PROVIDER == "openai_compatible":
+            response = _openai_request(
+                "/embeddings",
+                {
+                    "model": OPENAI_EMBEDDING_MODEL,
+                    "input": batch,
+                    "dimensions": EMBEDDING_DIMENSIONS,
+                },
+            )
+            embedding_items = response.get("data")
+            if isinstance(embedding_items, list) and all(
+                isinstance(item, dict) for item in embedding_items
+            ):
+                embeddings = [
+                    item.get("embedding")
+                    for item in sorted(embedding_items, key=lambda item: item.get("index", 0))
+                ]
+            else:
+                embeddings = None
+        else:
+            response = _ollama_request(
+                "/api/embed",
+                {"model": OLLAMA_EMBEDDING_MODEL, "input": batch},
+            )
+            embeddings = response.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(batch):
-            raise LocalAIError("Ollama returned an unexpected number of embeddings.")
+            raise LocalAIError("The AI provider returned an unexpected number of embeddings.")
         if any(
             not isinstance(vector, list)
             or len(vector) != EMBEDDING_DIMENSIONS
@@ -147,27 +226,42 @@ def create_embeddings(texts: list[str], batch_size: int = 100) -> list[list[floa
             for vector in embeddings
         ):
             raise LocalAIError(
-                f"Ollama embeddings must contain {EMBEDDING_DIMENSIONS} values. Check the configured embedding model."
+                f"AI embeddings must contain {EMBEDDING_DIMENSIONS} values. Check the configured embedding model."
             )
         vectors.extend(embeddings)
     return vectors
 
 
 def _generate_chat_content(messages: list[dict]) -> str:
-    response = _ollama_request(
-        "/api/chat",
-        {
-            "model": OLLAMA_CHAT_MODEL,
-            "messages": messages,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0.15, "num_ctx": 8192},
-        },
-    )
-    message = response.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
+    if AI_PROVIDER == "openai_compatible":
+        response = _openai_request(
+            "/chat/completions",
+            {
+                "model": OPENAI_CHAT_MODEL,
+                "messages": messages,
+                "temperature": 0.15,
+                "response_format": {"type": "json_object"},
+            },
+        )
+        choices = response.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+    else:
+        response = _ollama_request(
+            "/api/chat",
+            {
+                "model": OLLAMA_CHAT_MODEL,
+                "messages": messages,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0.15, "num_ctx": 8192},
+            },
+        )
+        message = response.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
-        raise LocalAIError("Ollama returned an empty chat response.")
+        raise LocalAIError("The AI provider returned an empty chat response.")
     return content
 
 

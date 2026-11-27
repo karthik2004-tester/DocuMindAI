@@ -1,10 +1,12 @@
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
-from app.config import DATABASE_URL, IS_POSTGRES
+from app.config import DATABASE_URL, IS_POSTGRES, IS_VERCEL
 
 _engine_kwargs = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite"):
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
+elif IS_VERCEL:
+    _engine_kwargs.update(pool_size=1, max_overflow=0, pool_recycle=300)
 
 engine = create_engine(DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

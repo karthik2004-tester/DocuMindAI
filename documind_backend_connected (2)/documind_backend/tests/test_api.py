@@ -25,6 +25,7 @@ if TEST_DB.exists():
     TEST_DB.unlink()
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
+os.environ["AI_PROVIDER"] = "ollama"
 os.environ["OLLAMA_CHAT_MODEL"] = "qwen2.5:1.5b"
 os.environ["OLLAMA_EMBEDDING_MODEL"] = "nomic-embed-text"
 

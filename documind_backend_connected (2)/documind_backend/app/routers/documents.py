@@ -2,13 +2,18 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from app.auth import require_authenticated_user
 from app.database import get_db
 from app.models import Document, DocumentChunk, Activity
 from app.config import MAX_UPLOAD_MB
 from app.services.document_processor import extract_pages, make_chunks
 from app.services.ai_service import LocalAIError, create_embeddings
 
-router = APIRouter(prefix="/api/documents", tags=["Documents"])
+router = APIRouter(
+    prefix="/api/documents",
+    tags=["Documents"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 ALLOWED = {".pdf", ".docx", ".txt"}
 
 

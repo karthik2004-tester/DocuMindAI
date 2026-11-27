@@ -1,11 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from app.auth import require_authenticated_user
 from app.database import get_db
 from app.models import SavedInsight, Activity
 from app.schemas import InsightCreate
 
-router = APIRouter(prefix="/api/insights", tags=["Saved Insights"])
+router = APIRouter(
+    prefix="/api/insights",
+    tags=["Saved Insights"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 
 
 @router.get("")

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from app.config import IS_POSTGRES
+from app.auth import require_authenticated_user
 from app.database import get_db
 from app.models import Document, DocumentChunk, Activity
 from app.schemas import AskRequest, CompareRequest
@@ -13,7 +14,10 @@ from app.services.ai_service import (
     generate_comparison,
 )
 
-router = APIRouter(tags=["AI Assistant"])
+router = APIRouter(
+    tags=["AI Assistant"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 
 
 def _retrieve_top_chunks(
@@ -96,7 +100,7 @@ def ask_documind(payload: AskRequest, db: Session = Depends(get_db)):
         }
     except LocalAIError as exc:
         db.rollback()
-        raise HTTPException(503, f"Local AI service unavailable: {exc}") from exc
+        raise HTTPException(503, f"AI service unavailable: {exc}") from exc
     except Exception as exc:
         db.rollback()
         raise HTTPException(500, f"Could not answer the question: {exc}") from exc
@@ -146,7 +150,7 @@ def compare_documents(payload: CompareRequest, db: Session = Depends(get_db)):
         }
     except LocalAIError as exc:
         db.rollback()
-        raise HTTPException(503, f"Local AI service unavailable: {exc}") from exc
+        raise HTTPException(503, f"AI service unavailable: {exc}") from exc
     except Exception as exc:
         db.rollback()
         raise HTTPException(500, f"Comparison failed: {exc}") from exc

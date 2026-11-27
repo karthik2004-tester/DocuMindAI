@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.auth import require_authenticated_user
 from app.config import FRONTEND_ORIGIN
 from app.database import initialize_database
 from app.routers import documents, chat, insights, dashboard
@@ -16,7 +17,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="DocuMind AI API",
     version="1.1.0",
-    description="Local Ollama RAG document intelligence, structured decision support, comparison, insights and activity.",
+    description="Document intelligence, structured decision support, comparison, insights and activity.",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -40,3 +41,8 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "healthy", **get_ai_status()}
+
+
+@app.get("/api/auth/me")
+def current_user(user: dict = Depends(require_authenticated_user)):
+    return {"id": user["id"], "email": user.get("email")}
